@@ -1,0 +1,31 @@
+# User data and credentials
+config.json
+WordBook/
+exports/
+wordbook.csv
+wordbook.json
+
+# Build outputs
+build/
+dist/
+*.spec
+*.exe
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Review/development scratch
+.review/
+_self-test-exports/
+api-mode-selftest.log
+*.log
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
