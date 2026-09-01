@@ -28,15 +28,16 @@
 ## API 模式与请求载荷
 
 - 每个模型配置独立保存 `api_mode`；旧配置缺少该字段或字段值非法时统一归一化为 `chat_completions`，不迁移或删除其他键。
+- 每个模型配置也独立保存布尔字段 `enable_thinking`；旧配置缺失时归一化为 `True`，显式 `False` 保留，并由活动配置同步到顶层兼容视图。
 - `DEFAULT_PROFILE["prompt"]` 为空字符串；新配置、缺失 `prompt` 的旧配置和“恢复默认”都使用空白提示词，已有非空用户提示词保持不变。
 - 所有面向模型的提示词文本（包括连接测试）只来自用户提示词编辑器；程序不合成 system 提示词、强化包装、词典提示词、官方翻译模板或内置连接探测语句。
 - `build_user_prompt(config, text)` 将用户提示词中的字面 `\r\n`、`\n`、`\r` 归一化为真实换行；`{text}` 替换为当前选中文本，`{target_language}` 替换为配置的目标语言。选中文本按原样发送，不做转义解码。
 - 用户提示词留空时只发送当前选中文本；非空提示词未包含 `{text}` 时，程序在真实换行后附加当前选中文本，避免原文被静默丢弃。
-- `chat_completions`（默认）调用 `{api_base}/chat/completions`，`messages` 只包含一条 `role: "user"` 消息，其 `content` 为 `build_user_prompt(config, text)` 的输出，不发送 `system` 或第二条强化消息；继续使用配置的 `temperature` 与 `top_p`，读取 `choices[0].message.content`。推荐 Hy-MT2 使用。
-- `completions` 调用 `{api_base}/completions`，只发送一个 `prompt` 字符串，内容与 Chat 模式唯一 user 消息完全一致（均为 `build_user_prompt(config, text)` 输出），不发送 `messages`、`system` 或停止序列，也不生成官方三行模板；固定参数为 `temperature: 0.0`、`top_k: 1`、`max_tokens: 512`、`stream: false`，读取 `choices[0].text`。推荐 MiLMMT 使用。
+- `chat_completions`（默认）调用 `{api_base}/chat/completions`，`messages` 只包含一条 `role: "user"` 消息，其 `content` 为 `build_user_prompt(config, text)` 的输出，不发送 `system` 或第二条强化消息；继续使用配置的 `temperature` 与 `top_p`。`enable_thinking` 缺失或为 `True` 时不增加控制字段；显式 `False` 时只在顶层增加 `reasoning_effort: "none"` 与 `chat_template_kwargs: {"enable_thinking": false}`，不修改任何模型可见文本。响应读取 `choices[0].message.content`。推荐 Hy-MT2 使用。
+- `completions` 调用 `{api_base}/completions`，只发送一个 `prompt` 字符串，内容与 Chat 模式唯一 user 消息完全一致（均为 `build_user_prompt(config, text)` 输出），不发送 `messages`、`system` 或停止序列，也不生成官方三行模板；固定六字段为 `model`、`prompt`、`temperature: 0.0`、`top_k: 1`、`max_tokens: 512`、`stream: false`，不受 `enable_thinking` 影响，读取 `choices[0].text`。推荐 MiLMMT 使用。
 - `{target_language}` 是用户可选的占位符；未填写时，程序不会把目标语言或“英语/日语”标签自动拼进两种模式的请求。
-- `Alt+C` 单词本请求通过 `build_wordbook_request_config` 只复制当前配置：沿用保存的 `api_mode` 和同一份用户提示词，不生成词典提示词、不强制切换到 `chat_completions`，也不修改保存配置。若保存模式为 Completions，该次单词本请求同样发送 Completions `prompt`。
-- 主界面 `模型连接` 卡片提供 `API 模式` 下拉框，随活动配置加载、保存和切换；连接测试只验证 HTTP 传输，仍使用当前用户提示词并传入空选中文本，不内置任何探测语句。空模型输出在连接测试中作为传输成功处理，成功弹窗显示“HTTP 请求成功；模型未生成文本（连接已建立）”；实际提示词质量需用真实选中句验证。成功弹窗同时显示模式实际选择的 `/chat/completions` 或 `/completions`。
+- `Alt+C` 单词本请求通过 `build_wordbook_request_config` 只复制当前配置：沿用保存的 `api_mode`、`enable_thinking` 和同一份用户提示词，不生成词典提示词、不强制切换到 `chat_completions`，也不修改保存配置。若保存模式为 Completions，该次单词本请求同样发送不含思考控制字段的 Completions `prompt`。
+- 主界面 `模型连接` 卡片提供 `API 模式` 下拉框，“提示词与采样参数”对话框提供按配置保存的“开启思考”开关；连接测试与正常翻译复用同一载荷构建器。连接测试只验证 HTTP 传输，仍使用当前用户提示词并传入空选中文本，不内置任何探测语句。空模型输出在连接测试中作为传输成功处理，成功弹窗显示“HTTP 请求成功；模型未生成文本（连接已建立）”；实际提示词质量需用真实选中句验证。成功弹窗同时显示模式实际选择的 `/chat/completions` 或 `/completions`。
 - Ollama 的 `:11434` 地址补全同时适用于两种模式：API 地址未以 `/v1` 结尾时会自动补 `/v1`，`endpoint("http://127.0.0.1:11434", "/completions")` 得到 `http://127.0.0.1:11434/v1/completions`。
 - 两种模式都沿用 16 MB 响应上限和既有 HTTP/URL 错误包装；普通 `api_request()` 中 `choices` 缺失、为空或内容为空都会抛出 `RuntimeError` 兼容性错误，不会静默返回空译文。只有 `test_connection()` 显式传入 `allow_empty_response=True`，把有效的空 `choices[0].text` / `choices[0].message.content` 视为传输成功并返回 `""`，不放宽普通翻译解析。
 
@@ -90,8 +91,9 @@
 - 翻译、单词本与退出快捷键标签使用同一对象样式、字号和对应行布局，三个按钮均为“更改快捷键”。
 - 原文与译文字号选择框宽度为 96 px；渲染所需宽度实测 76 px，所有 9–24 pt 项完整显示。
 - 自定义电化学提示词标记只出现在由用户提示词构建的唯一提示词中；`{target_language}` 与 `{text}` 完成替换，字面 `\r\n`/`\n`/`\r` 归一化为真实换行，普通翻译、Completions 与单词本请求共享同一份用户构建文本。
-- `--self-test-api-modes` 与扩展后的 `--self-test-prompt` 不发起网络请求、不写入或输出 API Key；覆盖旧配置归一化、每配置独立模式、两种端点、两种载荷、空白提示词只发送选中文本、用户提示词替换/附加和两种响应提取器。
-- 自检确认 `chat_completions` 的 `messages` 仅包含一条 user 消息，`completions` 仅发送固定六字段 `prompt` 载荷且与 Chat 的唯一 user 消息内容一致；默认提取器仍拒绝截图形状的空 Completions 和空/畸形 `choices`，`allow_empty_response=True` 时两种模式的空内容均返回 `""`，非空响应提取结果不变；进程内假 `urlopen`（不发网络请求）同时确认 `api_request()` 默认拒绝空响应、显式传入 `allow_empty_response=True` 时返回 `""`。
+- `--self-test-api-modes` 与扩展后的 `--self-test-prompt` 不发起网络请求、不写入或输出 API Key；覆盖旧配置归一化、每配置独立模式与思考开关、两种端点、两种载荷、空白提示词只发送选中文本、用户提示词替换/附加和两种响应提取器。
+- 自检确认 `chat_completions` 的 `messages` 仅包含一条 user 消息；开启或缺失思考字段时载荷不含额外控制键，关闭时只增加两个指定的非思考参数且原五字段不变。`completions` 在关闭状态仍严格等于固定六字段 `prompt` 载荷，并与 Chat 的唯一 user 消息内容一致；默认提取器仍拒绝截图形状的空 Completions 和空/畸形 `choices`，`allow_empty_response=True` 时两种模式的空内容均返回 `""`，非空响应提取结果不变；进程内假 `urlopen`（不发网络请求）同时确认 `api_request()` 默认拒绝空响应、显式传入 `allow_empty_response=True` 时返回 `""`。
+- 思考开关自检还确认用户提示词 UTF-8 字节不变、单词本副本保留 `False` 且不修改源配置，以及高级设置对话框可返回初始 `False` 并在“恢复默认”后返回 `True`。
 - 自检新增验证：`DEFAULT_PROFILE["prompt"]` 为空、缺失 prompt 归一化为空而已有用户提示词原样保留；`build_user_prompt` 对字面 `\n` 归一化（同一实现也归一化 `\r\n` 与 `\r`）、对 `{text}`/`{target_language}` 替换并在无 `{text}` 时附加选中文本；普通 Completions 不生成官方模板；`build_wordbook_request_config` 只复制当前配置且不注入词典/system 文本、不修改原配置；Ollama 无 `/v1` 的 `/chat/completions` 与 `/completions` 都会补 `/v1`；`CONNECTION_PROBE_*` 生产常量不存在、`connection_probe_text(config)` 与 `build_user_prompt(config, "")` 完全一致、空白提示词产生空探针、含 `{text}` 的模板以空文本替换，探针返回值不含 API Key，且“HTTP 请求成功；模型未生成文本”/“连接已建立”等 UI 文案不会进入连接探测内容。
 - `volatility` 首次保存为“波动性”、手工改为“挥发性”后再次添加，译文仍为“挥发性”、计数为 2；重新加载 CSV 结果一致。
 - 自检中 `acetone` 连续加入三次后计数为 3。
@@ -99,4 +101,4 @@
 - CSV、XLSX、PDF 均成功生成；XLSX 日期为数值单元格，PDF 多页表头与中文渲染正常。
 - 未发现会随正常使用持续增长的确定性内存泄漏，也未发现能绕过现有上限造成内存溢出的重大路径。
 
-审查剩余风险：词条保存采用“全量重写分片”以保持简单和一致性，接近 50,000 条时写盘耗时会增加，但内存和文件数量仍被明确限制；正在进行的 HTTP 请求没有手动取消按钮，但受超时、响应大小和单任务并发限制。Completions 模式固定参数适合 MiLMMT，但不会自动根据其他模型调整采样参数；这属于按配置显式选择的兼容模式，不是新增长任务或内存风险。单词本请求只复制当前配置并使用同一份用户提示词，沿用保存的 API 模式，已在代码注释、README 和本文件中文档化。
+审查剩余风险：词条保存采用“全量重写分片”以保持简单和一致性，接近 50,000 条时写盘耗时会增加，但内存和文件数量仍被明确限制；正在进行的 HTTP 请求没有手动取消按钮，但受超时、响应大小和单任务并发限制。Completions 模式固定参数适合 MiLMMT，但不会自动根据其他模型调整采样参数；这属于按配置显式选择的兼容模式，不是新增长任务或内存风险。单词本请求只复制当前配置并使用同一份用户提示词，沿用保存的 API 模式与思考设置。OpenAI-compatible 服务可能忽略或拒绝扩展参数；LM Studio 是否执行关闭思考取决于其版本和模型模板，客户端只能发送参数而不能保证服务端行为。

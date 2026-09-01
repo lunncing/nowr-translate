@@ -30,6 +30,7 @@ python nowr_translate.py
 - API 地址、API Key、模型名称、API 模式和目标语言
 - 用户提示词
 - Temperature 和 Top-P
+- “开启思考”开关（默认开启，按方案独立保存）
 
 可以新增、重命名、删除和切换配置。切换时当前方案会自动保存，不需要重复输入不同服务的地址。
 
@@ -112,19 +113,23 @@ CSV 使用 UTF-8 BOM，Excel 可直接打开。字段包括：
 
 “模型连接”卡片中的 `API 模式` 下拉框按模型配置独立保存，切换配置时自动加载和保存。旧版 `config.json` 没有该字段，或字段值无效时，都会按 `Chat Completions` 处理，不会丢失其他配置。
 
+“提示词与采样参数”中的“开启思考”开关同样按模型配置独立保存。旧配置缺少该字段时按开启处理；该开关只控制请求参数，不会改变用户提示词或插入模型控制文本。
+
 两种模式都遵守同一条用户唯一提示词策略：程序不内置任何默认翻译提示词、system 提示词、强化要求、词典提示词或官方翻译模板。默认提示词为空，实际发送内容完全来自用户在“提示词与采样参数”中填写的内容。Chat Completions 与 Completions 的差别只在于 HTTP 传输形状。
 
 ### Chat Completions（/chat/completions）
 
 - 请求地址为 `{api_base}/chat/completions`。
-- 载荷只包含一条 `role: "user"` 消息，其 `content` 即 `build_user_prompt(config, text)` 的输出，另有 `model`、配置的 `temperature`/`top_p` 和 `stream: false`。
+- “开启思考”保持默认或开启时，请求不会增加任何思考控制字段；载荷包含一条 `role: "user"` 消息，其 `content` 即 `build_user_prompt(config, text)` 的输出，另有 `model`、配置的 `temperature`/`top_p` 和 `stream: false`，继续跟随模型与服务默认行为。
+- 关闭“开启思考”时，在上述载荷顶层增加 `reasoning_effort: "none"` 和 `chat_template_kwargs: {"enable_thinking": false}`，用于兼容不同的 OpenAI-compatible 服务实现。
+- 服务端可能忽略或拒绝其不支持的扩展参数；软件只能按配置发送参数，不能保证后端实际关闭思考。
 - 不创建 `system` 消息，也不创建第二条强化消息。
 - 返回结果读取 `choices[0].message.content`。
 
 ### Completions（/completions）
 
 - 请求地址为 `{api_base}/completions`，不会调用 `/chat/completions`。
-- 载荷只包含 `model`、`prompt`、`temperature: 0.0`、`top_k: 1`、`max_tokens: 512` 和 `stream: false`，没有 `messages`、`system` 或停止序列。
+- 载荷只包含 `model`、`prompt`、`temperature: 0.0`、`top_k: 1`、`max_tokens: 512` 和 `stream: false`，没有 `messages`、`system` 或停止序列；“开启思考”无论开启还是关闭都不影响该六字段载荷。
 - `prompt` 与 Chat Completions 模式那一条 user 消息使用完全相同的 `build_user_prompt(config, text)` 结果；提示词留空时，`prompt` 就是当前选中文本本身。
 - 程序不会自动生成 `Translate this from ...` 官方模板或任何其他提示文本。
 - 返回结果读取 `choices[0].text`。
@@ -154,6 +159,7 @@ LM Studio：
 - API 地址：`http://127.0.0.1:1234/v1`
 - 模型：填写当前加载的模型标识
 - API Key：通常留空
+- 其 OpenAI-compatible `/v1/chat/completions` 是否真正执行“开启思考”开关，取决于 LM Studio 版本与当前模型模板；本软件只能发送上述参数，无法保证服务端关闭思考，不支持的版本也可能忽略或拒绝扩展参数。
 
 MiLMMT（OpenAI Completions）：
 

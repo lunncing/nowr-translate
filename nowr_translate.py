@@ -109,6 +109,7 @@ DEFAULT_PROFILE = {
     "api_key": "",
     "model": "qwen2.5:7b",
     "api_mode": API_MODE_CHAT_COMPLETIONS,
+    "enable_thinking": True,
     "target_language": "简体中文",
     "temperature": 0.2,
     "top_p": 0.9,
@@ -401,6 +402,7 @@ PROFILE_KEYS = (
     "api_key",
     "model",
     "api_mode",
+    "enable_thinking",
     "target_language",
     "temperature",
     "top_p",
@@ -465,6 +467,7 @@ def normalize_config(raw: dict | None) -> dict:
         profile = dict(DEFAULT_PROFILE)
         profile.update({key: item.get(key, profile[key]) for key in PROFILE_KEYS})
         profile["api_mode"] = normalize_api_mode(profile.get("api_mode"))
+        profile["enable_thinking"] = profile.get("enable_thinking") is not False
         profile["id"] = str(item.get("id") or uuid.uuid4().hex)
         profile["name"] = str(item.get("name") or f"模型 {index + 1}").strip()
         profiles.append(profile)
@@ -474,6 +477,7 @@ def normalize_config(raw: dict | None) -> dict:
             if key in raw:
                 profile[key] = raw[key]
         profile["api_mode"] = normalize_api_mode(profile.get("api_mode"))
+        profile["enable_thinking"] = profile.get("enable_thinking") is not False
         profiles = [profile]
     active_id = str(raw.get("active_profile_id", profiles[0]["id"]))
     if not any(profile["id"] == active_id for profile in profiles):
@@ -1121,7 +1125,7 @@ def build_chat_payload(
         if prebuilt_prompt is not None
         else build_user_prompt(config, text)
     )
-    return {
+    payload = {
         "model": config["model"],
         "messages": [
             {
@@ -1133,6 +1137,10 @@ def build_chat_payload(
         "top_p": float(config.get("top_p", 0.9)),
         "stream": False,
     }
+    if config.get("enable_thinking", True) is False:
+        payload["reasoning_effort"] = "none"
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    return payload
 
 
 def build_completion_payload(
@@ -1395,7 +1403,7 @@ class AdvancedSettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("提示词与采样参数")
         self.setModal(True)
-        self.resize(620, 520)
+        self.resize(620, 680)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(26, 24, 26, 24)
         layout.setSpacing(12)
@@ -1456,6 +1464,28 @@ class AdvancedSettingsDialog(QDialog):
         params.addLayout(top_p_box, 1)
         layout.addLayout(params)
 
+        thinking_row = QWidget()
+        thinking_layout = QHBoxLayout(thinking_row)
+        thinking_layout.setContentsMargins(0, 0, 0, 0)
+        thinking_copy = QVBoxLayout()
+        thinking_copy.setSpacing(2)
+        thinking_title = QLabel("开启思考")
+        thinking_title.setObjectName("toggleTitle")
+        thinking_copy.addWidget(thinking_title)
+        thinking_help = QLabel(
+            "开启时跟随模型/服务默认；关闭时仅在 Chat Completions 请求中发送"
+            "非思考参数，是否生效取决于服务端支持。"
+        )
+        thinking_help.setObjectName("muted")
+        thinking_help.setWordWrap(True)
+        thinking_copy.addWidget(thinking_help)
+        thinking_layout.addLayout(thinking_copy, 1)
+        self.enable_thinking = ToggleSwitch(
+            config.get("enable_thinking", True) is not False
+        )
+        thinking_layout.addWidget(self.enable_thinking)
+        layout.addWidget(thinking_row)
+
         buttons_row = QHBoxLayout()
         reset = make_button("恢复默认")
         reset.clicked.connect(self.reset_defaults)
@@ -1473,6 +1503,7 @@ class AdvancedSettingsDialog(QDialog):
         self.prompt_edit.setPlainText("")
         self.temperature.setValue(DEFAULT_PROFILE["temperature"])
         self.top_p.setValue(DEFAULT_PROFILE["top_p"])
+        self.enable_thinking.setChecked(DEFAULT_PROFILE["enable_thinking"])
 
     def validate_and_accept(self):
         self.accept()
@@ -1482,6 +1513,7 @@ class AdvancedSettingsDialog(QDialog):
             "prompt": self.prompt_edit.toPlainText(),
             "temperature": self.temperature.value(),
             "top_p": self.top_p.value(),
+            "enable_thinking": self.enable_thinking.isChecked(),
         }
 
 
@@ -3032,6 +3064,9 @@ class MainWindow(QMainWindow):
                 "api_key": self.api_key.text().strip(),
                 "model": self.model.text().strip(),
                 "api_mode": normalize_api_mode(self.api_mode.currentData()),
+                "enable_thinking": (
+                    self.config.get("enable_thinking", True) is not False
+                ),
                 "target_language": self.target_language.text().strip(),
                 "temperature": float(self.config.get("temperature", 0.2)),
                 "top_p": float(self.config.get("top_p", 0.9)),
@@ -4327,6 +4362,62 @@ def run_prompt_self_test():
 def run_api_mode_self_test():
     base = "http://127.0.0.1:12349/v1"
 
+    if DEFAULT_PROFILE.get("enable_thinking") is not True:
+        raise RuntimeError("DEFAULT_PROFILE enable_thinking did not default to True")
+    if "enable_thinking" not in PROFILE_KEYS:
+        raise RuntimeError("enable_thinking is not persisted as a profile field")
+
+    legacy_thinking_config = normalize_config(
+        {
+            "profiles": [
+                {
+                    "id": "legacy-thinking-profile",
+                    "name": "Legacy Thinking Profile",
+                }
+            ],
+            "active_profile_id": "legacy-thinking-profile",
+        }
+    )
+    if (
+        legacy_thinking_config["profiles"][0]["enable_thinking"] is not True
+        or legacy_thinking_config["enable_thinking"] is not True
+    ):
+        raise RuntimeError("Legacy missing enable_thinking did not normalize to True")
+
+    thinking_profiles = [
+        {
+            "id": "thinking-on-profile",
+            "name": "Thinking On Profile",
+            "enable_thinking": True,
+        },
+        {
+            "id": "thinking-off-profile",
+            "name": "Thinking Off Profile",
+            "enable_thinking": False,
+        },
+    ]
+    explicit_thinking_config = normalize_config(
+        {
+            "profiles": thinking_profiles,
+            "active_profile_id": "thinking-off-profile",
+        }
+    )
+    if [
+        profile["enable_thinking"]
+        for profile in explicit_thinking_config["profiles"]
+    ] != [True, False]:
+        raise RuntimeError("Per-profile enable_thinking values were not preserved")
+    if explicit_thinking_config["enable_thinking"] is not False:
+        raise RuntimeError("Active profile enable_thinking was not copied to config")
+    active_thinking_config = normalize_config(
+        {
+            "profiles": thinking_profiles,
+            "active_profile_id": "thinking-on-profile",
+        }
+    )
+    if active_thinking_config["enable_thinking"] is not True:
+        raise RuntimeError("Active thinking-on profile did not mirror True")
+
     legacy_config = normalize_config(
         {
             "profiles": [
@@ -4405,6 +4496,65 @@ def run_api_mode_self_test():
             "target_language": "简体中文",
         }
     )
+
+    toggle_text = "The reaction is complete.\r\nKeep this selected text byte-exact."
+    toggle_prompt = "USER_PROMPT_BYTES：{text}\n第二行保持原样"
+    thinking_on_config = dict(
+        chat_config,
+        enable_thinking=True,
+        prompt=toggle_prompt,
+    )
+    thinking_off_config = dict(
+        chat_config,
+        enable_thinking=False,
+        prompt=toggle_prompt,
+    )
+    legacy_chat_config = dict(chat_config, prompt=toggle_prompt)
+    legacy_chat_config.pop("enable_thinking", None)
+    thinking_on_prompt = build_user_prompt(thinking_on_config, toggle_text)
+    thinking_off_prompt = build_user_prompt(thinking_off_config, toggle_text)
+    if thinking_on_prompt.encode("utf-8") != thinking_off_prompt.encode("utf-8"):
+        raise RuntimeError("Thinking toggle changed user prompt bytes")
+
+    expected_toggle_chat_payload = {
+        "model": "hy-mt2",
+        "messages": [{"role": "user", "content": thinking_on_prompt}],
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "stream": False,
+    }
+    thinking_on_payload = build_api_payload(thinking_on_config, toggle_text)
+    legacy_chat_payload = build_api_payload(legacy_chat_config, toggle_text)
+    if (
+        thinking_on_payload != expected_toggle_chat_payload
+        or legacy_chat_payload != expected_toggle_chat_payload
+    ):
+        raise RuntimeError("Enabled/legacy Chat payload gained thinking control fields")
+    for payload_name, payload in (
+        ("enabled", thinking_on_payload),
+        ("legacy", legacy_chat_payload),
+    ):
+        if "reasoning_effort" in payload or "chat_template_kwargs" in payload:
+            raise RuntimeError(
+                f"{payload_name} Chat payload contains disable-thinking fields"
+            )
+
+    expected_thinking_off_payload = dict(
+        expected_toggle_chat_payload,
+        reasoning_effort="none",
+        chat_template_kwargs={"enable_thinking": False},
+    )
+    thinking_off_payload = build_api_payload(thinking_off_config, toggle_text)
+    if thinking_off_payload != expected_thinking_off_payload:
+        raise RuntimeError("Disabled Chat payload does not match the exact requested fields")
+    if (
+        thinking_off_payload["model"] != thinking_on_payload["model"]
+        or thinking_off_payload["messages"] != thinking_on_payload["messages"]
+        or thinking_off_payload["temperature"] != thinking_on_payload["temperature"]
+        or thinking_off_payload["top_p"] != thinking_on_payload["top_p"]
+        or thinking_off_payload["stream"] != thinking_on_payload["stream"]
+    ):
+        raise RuntimeError("Disabling thinking changed existing Chat payload fields")
 
     if api_mode_path(chat_config) != "/chat/completions":
         raise RuntimeError("Chat mode selected the wrong path")
@@ -4521,6 +4671,10 @@ def run_api_mode_self_test():
     }
     if raw_payload != expected_raw_payload:
         raise RuntimeError("Completions payload does not match the spec")
+    thinking_off_raw_config = dict(raw_config, enable_thinking=False)
+    thinking_off_raw_payload = build_api_payload(thinking_off_raw_config, raw_text)
+    if thinking_off_raw_payload != expected_raw_payload:
+        raise RuntimeError("Thinking toggle changed the six-field Completions payload")
     if "messages" in raw_payload or "system" in raw_payload:
         raise RuntimeError("Completions payload leaked chat fields")
     if raw_payload["prompt"] != chat_payload["messages"][0]["content"]:
@@ -4566,6 +4720,36 @@ def run_api_mode_self_test():
         or "英汉词典" in wordbook_payload["prompt"]
     ):
         raise RuntimeError("Wordbook request lost the user prompt or injected dictionary prose")
+
+    thinking_wordbook_source = dict(
+        chat_config,
+        enable_thinking=False,
+        prompt="USER_WORDBOOK_THINKING_PROMPT {text}",
+    )
+    thinking_wordbook_before = dict(thinking_wordbook_source)
+    thinking_wordbook_config = build_wordbook_request_config(
+        thinking_wordbook_source
+    )
+    if (
+        thinking_wordbook_config is thinking_wordbook_source
+        or thinking_wordbook_config["enable_thinking"] is not False
+        or thinking_wordbook_config != thinking_wordbook_before
+    ):
+        raise RuntimeError("Wordbook copy did not preserve disabled thinking")
+    thinking_wordbook_payload = build_api_payload(
+        thinking_wordbook_config, "volatility"
+    )
+    if (
+        thinking_wordbook_payload.get("reasoning_effort") != "none"
+        or thinking_wordbook_payload.get("chat_template_kwargs")
+        != {"enable_thinking": False}
+    ):
+        raise RuntimeError("Wordbook Chat payload lost disabled-thinking fields")
+    if thinking_wordbook_source != thinking_wordbook_before:
+        raise RuntimeError("Wordbook thinking request mutated the source profile")
+    thinking_wordbook_config["enable_thinking"] = True
+    if thinking_wordbook_source["enable_thinking"] is not False:
+        raise RuntimeError("Wordbook thinking config was not an independent copy")
 
     if build_api_payload(chat_config, raw_text) != chat_payload:
         raise RuntimeError("API payload dispatch did not preserve chat mode")
@@ -4733,6 +4917,31 @@ def run_api_mode_self_test():
         finally:
             urllib.request.urlopen = original_urlopen
 
+    thinking_dialog = AdvancedSettingsDialog(
+        dict(chat_config, enable_thinking=False)
+    )
+    try:
+        initial_dialog_values = thinking_dialog.values()
+        if initial_dialog_values.get("enable_thinking") is not False:
+            raise RuntimeError("Advanced dialog did not return the initial False value")
+        dialog_labels = [
+            label.text() for label in thinking_dialog.findChildren(QLabel)
+        ]
+        if "开启思考" not in dialog_labels:
+            raise RuntimeError("Advanced dialog is missing the thinking-toggle title")
+        if not any(
+            "跟随模型/服务默认" in label
+            and "Chat Completions" in label
+            and "服务端支持" in label
+            for label in dialog_labels
+        ):
+            raise RuntimeError("Advanced dialog thinking-toggle explanation is incomplete")
+        thinking_dialog.reset_defaults()
+        if thinking_dialog.values().get("enable_thinking") is not True:
+            raise RuntimeError("Advanced dialog reset did not restore thinking to True")
+    finally:
+        thinking_dialog.close()
+
     (PROGRAM_ROOT / "api-mode-selftest.log").write_text(
         "passed "
         "legacy_normalized=chat_completions "
@@ -4744,6 +4953,12 @@ def run_api_mode_self_test():
         "completions_uses_selected_text_only=true "
         "custom_user_prompt_included=true "
         "wordbook_request_copied_without_injection=true "
+        "thinking_profiles=legacy_true,explicit_false,active_mirrored "
+        "thinking_chat_payload=on_unchanged,legacy_unchanged,off_exact "
+        "thinking_completions_payload=six_fields_unchanged "
+        "thinking_prompt_bytes=unchanged "
+        "thinking_wordbook=preserved_false,copied,no_mutation "
+        "thinking_dialog=initial_false,reset_true "
         "ollama_v1_autoappend=chat,completions "
         "connection_probe=build_user_prompt_empty_text,no_builtin_probe,no_credentials "
         "response_extraction=chat,completions "
@@ -4854,7 +5069,7 @@ def main():
         window.show()
 
         def capture_main_ui_selftest():
-            window.grab().save(
+            screenshot_saved = window.grab().save(
                 str(PROGRAM_ROOT / "main-ui-selftest.png"), "PNG"
             )
             diagnostic_path.write_text(
@@ -4865,9 +5080,11 @@ def main():
                 f"wordbook_label={window.word_hotkey_value.text()} "
                 f"exit_label={window.exit_hotkey_value.text()} "
                 f"wordbook_button_visible={window.word_hotkey_value.isVisible()} "
-                f"exit_button_visible={window.exit_hotkey_value.isVisible()}",
+                f"exit_button_visible={window.exit_hotkey_value.isVisible()} "
+                f"screenshot_saved={screenshot_saved}",
                 encoding="utf-8",
             )
+            app.quit()
 
         QTimer.singleShot(700, capture_main_ui_selftest)
     elif "--self-test-alt-esc" in sys.argv:
