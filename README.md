@@ -175,3 +175,9 @@ MiLMMT（OpenAI Completions）：
 - Chat Completions 将用户提示词作为唯一 `user` 消息发送；Completions 将同一结果作为唯一 `prompt` 发送，两种模式都不添加 system 提示词或官方模板。
 - `{target_language}` 会在发送前替换为当前目标语言；`{text}` 会替换为当前选中文本。
 - 单词本请求不添加任何隐藏词典提示词，直接沿用当前用户提示词；普通翻译与单词本都不合成内置指令。
+
+## 许可证
+
+本版本中 NoWr 自有的程序和文档采用 [MIT + No Capture License（MITNC-1.1）](LICENSE)。其中 NC 指 No Capture，并非禁止商用。具体授权范围及例外以许可全文为准。此前按 MIT 发布的版本保留原许可。
+
+分发源码或可执行文件时请随附完整 `LICENSE`。PySide6、Qt、Shiboken、PyInstaller 和其他第三方组件的许可与再分发要求不变。
